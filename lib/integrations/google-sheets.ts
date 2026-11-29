@@ -1,6 +1,6 @@
 import { JWT } from "google-auth-library";
 
-interface FilaSolicitud {
+export interface FilaSolicitud {
   id: string;
   nombre: string;
   contacto: string;
@@ -19,9 +19,7 @@ function clienteConfigurado(): boolean {
 /**
  * Determina el nombre real de la pestaña a usar. Si GOOGLE_SHEETS_SHEET_NAME
  * está configurado, se respeta tal cual. Si no, se detecta automáticamente
- * leyendo la primera pestaña de la hoja de cálculo — esto evita errores por
- * nombres que no calzan exactamente (espacios ocultos, mayúsculas, etc.) y
- * sigue funcionando aunque la pestaña se renombre más adelante.
+ * leyendo la primera pestaña de la hoja de cálculo.
  */
 async function obtenerNombreHoja(
   spreadsheetId: string,
@@ -37,10 +35,7 @@ async function obtenerNombreHoja(
   });
 
   if (!respuesta.ok) {
-    const detalle = await respuesta.text();
-    throw new Error(
-      `No se pudo leer la hoja de cálculo (${respuesta.status}): ${detalle}`,
-    );
+    throw new Error(`No se pudo leer la hoja de cálculo (${respuesta.status}).`);
   }
 
   const datos = (await respuesta.json()) as {
@@ -57,17 +52,19 @@ async function obtenerNombreHoja(
 }
 
 /**
- * Agrega una fila a la hoja de cálculo de respaldo con los datos de la
- * solicitud recién creada. Es un respaldo adicional a Supabase, no la fuente
- * de verdad: si falla, solo se registra el error y no se interrumpe el flujo
- * principal (el registro en Supabase ya se completó antes de llamar esto).
+ * Agrega una fila a la hoja de cálculo de Dato Seguro con los datos de la
+ * solicitud. Sirve como respaldo cuando Supabase está caído: devuelve `true`
+ * solo si la fila quedó realmente guardada, y `false` si no (Sheets sin
+ * configurar o error), para que quien la llama pueda decidir qué responder.
  *
- * Usa la API REST de Sheets directamente (en vez del paquete "googleapis",
- * que es demasiado pesado) autenticando con una cuenta de servicio vía
- * "google-auth-library".
+ * Los valores se escriben con `RAW` para que nada de lo que escriba el
+ * usuario (por ejemplo, un texto que empiece por "=") se interprete como
+ * fórmula en la hoja.
  */
-export async function registrarEnGoogleSheets(fila: FilaSolicitud): Promise<void> {
-  if (!clienteConfigurado()) return;
+export async function registrarEnGoogleSheets(
+  fila: FilaSolicitud,
+): Promise<boolean> {
+  if (!clienteConfigurado()) return false;
 
   try {
     const auth = new JWT({
@@ -85,11 +82,8 @@ export async function registrarEnGoogleSheets(fila: FilaSolicitud): Promise<void
     const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID as string;
     const nombreHoja = await obtenerNombreHoja(spreadsheetId, token);
 
-    // Se cita el nombre de la pestaña entre comillas simples (sintaxis A1
-    // válida siempre, no solo cuando tiene espacios) para evitar cualquier
-    // ambigüedad al parsear el rango.
     const rango = encodeURIComponent(`'${nombreHoja}'!A:E`);
-    const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${rango}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${rango}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
 
     const respuesta = await fetch(url, {
       method: "POST",
@@ -105,10 +99,16 @@ export async function registrarEnGoogleSheets(fila: FilaSolicitud): Promise<void
     });
 
     if (!respuesta.ok) {
-      const detalle = await respuesta.text();
-      throw new Error(`Sheets API respondió ${respuesta.status}: ${detalle}`);
+      // Solo el código: el detalle puede incluir datos de la solicitud.
+      throw new Error(`Sheets API respondió ${respuesta.status}.`);
     }
+
+    return true;
   } catch (error) {
-    console.error("No se pudo registrar la solicitud en Google Sheets:", error);
+    console.error(
+      "No se pudo registrar la solicitud en Google Sheets:",
+      error instanceof Error ? error.message : "error desconocido",
+    );
+    return false;
   }
 }
