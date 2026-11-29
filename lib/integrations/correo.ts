@@ -6,6 +6,9 @@ interface DatosNotificacion {
   contacto: string;
   descripcion: string | null;
   fecha: string;
+  version_autorizacion?: string;
+  consentimiento?: boolean;
+  consentimiento_registrado_en?: string;
 }
 
 function clienteConfigurado(): boolean {
@@ -34,10 +37,14 @@ export async function notificarNuevaSolicitud(datos: DatosNotificacion): Promise
       },
     });
 
+    const prefijoAsunto = datos.id.startsWith("respaldo-")
+      ? "[RESPALDO - cargar a mano] "
+      : "";
+
     await transporte.sendMail({
       from: `"Dato Seguro Digital" <${process.env.GMAIL_USER}>`,
       to: process.env.ADMIN_EMAIL,
-      subject: `Nueva solicitud recibida — ${datos.nombre}`,
+      subject: `${prefijoAsunto}Nueva solicitud recibida — ${datos.nombre}`,
       text: [
         "Nueva solicitud recibida en datosegurodigital.com",
         "",
@@ -47,13 +54,23 @@ export async function notificarNuevaSolicitud(datos: DatosNotificacion): Promise
         `Fecha: ${datos.fecha}`,
         `ID: ${datos.id}`,
         "",
+        "Evidencia de consentimiento:",
+        `version_autorizacion: ${datos.version_autorizacion ?? "(sin dato)"}`,
+        `consentimiento: ${datos.consentimiento ?? "(sin dato)"}`,
+        `consentimiento_registrado_en: ${datos.consentimiento_registrado_en ?? "(sin dato)"}`,
+        "",
         "Ingresa al panel administrativo para gestionarla: https://datosegurodigital.com/admin",
       ].join("\n"),
     });
 
     return true;
   } catch (error) {
-    console.error("No se pudo enviar la notificación por correo:", error);
+    // Solo el código: el mensaje de error puede incluir direcciones de correo.
+    const codigo =
+      error instanceof Error && "code" in error && typeof error.code === "string"
+        ? error.code
+        : "desconocido";
+    console.error("No se pudo enviar la notificación por correo:", codigo);
     return false;
   }
 }
