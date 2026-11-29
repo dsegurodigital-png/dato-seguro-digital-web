@@ -1,4 +1,4 @@
-
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { obtenerIp, permitir } from "@/lib/rate-limit";
@@ -16,6 +16,9 @@ const MAX_BODY_BYTES = 10_000;
 const LIMITE_SOLICITUDES = 5;
 const VENTANA_LIMITE_MS = 60 * 60 * 1000;
 
+// Si Supabase no responde en este tiempo, se aborta y se usa el respaldo.
+const TIMEOUT_SUPABASE_MS = 6000;
+
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SECRET_KEY;
 
@@ -26,6 +29,13 @@ const supabase =
           persistSession: false,
           autoRefreshToken: false,
           detectSessionInUrl: false,
+        },
+        global: {
+          fetch: (input, init) =>
+            fetch(input, {
+              ...init,
+              signal: AbortSignal.timeout(TIMEOUT_SUPABASE_MS),
+            }),
         },
       })
     : null;
@@ -39,6 +49,52 @@ function textoValido(
     typeof value === "string" &&
     value.trim().length >= minimo &&
     value.trim().length <= maximo
+  );
+}
+
+interface DatosSolicitud {
+  nombre: string;
+  contacto: string;
+  descripcion: string | null;
+  version_autorizacion: string;
+  consentimiento: true;
+  consentimiento_registrado_en: string;
+}
+
+/**
+ * Plan B cuando Supabase no responde: guarda la solicitud en el Google Sheets
+ * de Dato Seguro y avisa por correo. Devuelve true si funcionó al menos uno de
+ * los dos (fila en Sheets o correo enviado). El id lleva el prefijo "respaldo-"
+ * para poder identificar después qué solicitudes no pasaron por Supabase y
+ * cargarlas cuando se recupere.
+ */
+async function guardarEnRespaldo(datos: DatosSolicitud): Promise<boolean> {
+  const registro = {
+    id: `respaldo-${randomUUID()}`,
+    nombre: datos.nombre,
+    contacto: datos.contacto,
+    descripcion: datos.descripcion,
+    fecha: new Date().toISOString(),
+    version_autorizacion: datos.version_autorizacion,
+    consentimiento: datos.consentimiento,
+    consentimiento_registrado_en: datos.consentimiento_registrado_en,
+  };
+
+  const [sheets, correo] = await Promise.allSettled([
+    registrarEnGoogleSheets(registro),
+    notificarNuevaSolicitud(registro),
+  ]);
+
+  return (
+    (sheets.status === "fulfilled" && sheets.value) ||
+    (correo.status === "fulfilled" && correo.value)
+  );
+}
+
+function respuestaExito() {
+  return NextResponse.json(
+    { ok: true, mensaje: "Tu solicitud fue recibida correctamente." },
+    { status: 201 },
   );
 }
 
@@ -57,16 +113,6 @@ export async function POST(request: Request) {
         status: 429,
         headers: { "Retry-After": String(segundos) },
       },
-    );
-  }
-
-  if (!supabase) {
-    return NextResponse.json(
-      {
-        ok: false,
-        mensaje: "Servicio temporalmente no disponible.",
-      },
-      { status: 503 },
     );
   }
 
@@ -148,82 +194,74 @@ export async function POST(request: Request) {
     );
   }
 
-  const descripcion =
-    typeof data.descripcion === "string" && data.descripcion.trim()
-      ? data.descripcion.trim()
-      : null;
+  const datos: DatosSolicitud = {
+    nombre: data.nombre.trim(),
+    contacto: data.contacto.trim(),
+    descripcion:
+      typeof data.descripcion === "string" && data.descripcion.trim()
+        ? data.descripcion.trim()
+        : null,
+    version_autorizacion: VERSION_AUTORIZACION,
+    consentimiento: true,
+    consentimiento_registrado_en: new Date().toISOString(),
+  };
 
-  let solicitudGuardada: { id: string; fecha_registro: string | null } | null = null;
+  // Error genérico: solo se muestra si fallan Supabase, Sheets Y el correo.
+  const errorServicio = () =>
+    NextResponse.json(
+      {
+        ok: false,
+        mensaje: "No pudimos registrar la solicitud. Inténtalo más tarde.",
+      },
+      { status: 503 },
+    );
+
+  if (!supabase) {
+    console.error("Supabase no está configurado; usando respaldo.");
+    return (await guardarEnRespaldo(datos)) ? respuestaExito() : errorServicio();
+  }
+
+  let solicitudGuardada: { id: string; fecha_registro: string | null } | null =
+    null;
 
   try {
     const { data: inserted, error } = await supabase
       .from("solicitudes_dsd")
       .insert({
-        nombre: data.nombre.trim(),
-        contacto: data.contacto.trim(),
-        descripcion,
-        version_autorizacion: VERSION_AUTORIZACION,
-        consentimiento: true,
+        nombre: datos.nombre,
+        contacto: datos.contacto,
+        descripcion: datos.descripcion,
+        version_autorizacion: datos.version_autorizacion,
+        consentimiento: datos.consentimiento,
         texto_autorizacion: TEXTO_AUTORIZACION,
-        consentimiento_registrado_en: new Date().toISOString(),
+        consentimiento_registrado_en: datos.consentimiento_registrado_en,
       })
       .select("id, fecha_registro")
       .single();
 
     if (error) {
       // No registrar datos personales ni mensajes internos del proveedor.
-      console.error("Error al registrar solicitud:", error.code);
-
-      return NextResponse.json(
-        {
-          ok: false,
-          mensaje: "No pudimos registrar la solicitud. Inténtalo más tarde.",
-        },
-        { status: 500 },
-      );
+      console.error("Error al registrar solicitud en Supabase:", error.code);
+    } else {
+      solicitudGuardada = inserted;
     }
-
-    solicitudGuardada = inserted;
   } catch {
-    return NextResponse.json(
-      {
-        ok: false,
-        mensaje: "Servicio temporalmente no disponible.",
-      },
-      { status: 503 },
-    );
+    console.error("Supabase no respondió; usando respaldo.");
   }
 
-  // La solicitud ya quedó guardada en Supabase (fuente de verdad). Estas dos
-  // integraciones son respaldo/notificación adicionales: si fallan, no deben
-  // impedir que el usuario reciba la confirmación de que su solicitud fue
-  // recibida.
-  if (solicitudGuardada) {
-    const fecha = solicitudGuardada.fecha_registro ?? new Date().toISOString();
-
-    await Promise.allSettled([
-      registrarEnGoogleSheets({
-        id: solicitudGuardada.id,
-        nombre: data.nombre.trim(),
-        contacto: data.contacto.trim(),
-        descripcion,
-        fecha,
-      }),
-      notificarNuevaSolicitud({
-        id: solicitudGuardada.id,
-        nombre: data.nombre.trim(),
-        contacto: data.contacto.trim(),
-        descripcion,
-        fecha,
-      }),
-    ]);
+  // Supabase falló: Sheets + correo son el plan B. El usuario ve éxito si
+  // funcionó al menos uno de los dos; error solo si fallaron ambos.
+  if (!solicitudGuardada) {
+    return (await guardarEnRespaldo(datos)) ? respuestaExito() : errorServicio();
   }
 
-  return NextResponse.json(
-    {
-      ok: true,
-      mensaje: "Tu solicitud fue recibida correctamente.",
-    },
-    { status: 201 },
-  );
+  // Flujo normal: guardada en Supabase; Sheets y correo son copia y aviso.
+  const fecha = solicitudGuardada.fecha_registro ?? new Date().toISOString();
+
+  await Promise.allSettled([
+    registrarEnGoogleSheets({ id: solicitudGuardada.id, ...datos, fecha }),
+    notificarNuevaSolicitud({ id: solicitudGuardada.id, ...datos, fecha }),
+  ]);
+
+  return respuestaExito();
 }
