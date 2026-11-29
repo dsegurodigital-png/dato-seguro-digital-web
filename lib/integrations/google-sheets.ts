@@ -1,5 +1,8 @@
 import { JWT } from "google-auth-library";
 
+// Plazo máximo de cada llamada a Google (token, nombre de la hoja y append).
+const TIMEOUT_SHEETS_MS = 8000;
+
 export interface FilaSolicitud {
   id: string;
   nombre: string;
@@ -35,6 +38,7 @@ async function obtenerNombreHoja(
 
   const respuesta = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(TIMEOUT_SHEETS_MS),
   });
 
   if (!respuesta.ok) {
@@ -74,6 +78,9 @@ export async function registrarEnGoogleSheets(
       email: process.env.GOOGLE_SHEETS_CLIENT_EMAIL,
       key: process.env.GOOGLE_SHEETS_PRIVATE_KEY?.replace(/\\n/g, "\n"),
       scopes: ["https://www.googleapis.com/auth/spreadsheets"],
+      // `signal` y no `timeout`: la librería reintenta y reinicia `timeout` en
+      // cada intento; la señal es un único plazo para todos.
+      transporterOptions: { signal: AbortSignal.timeout(TIMEOUT_SHEETS_MS) },
     });
 
     const { token } = await auth.getAccessToken();
@@ -94,6 +101,7 @@ export async function registrarEnGoogleSheets(
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
       },
+      signal: AbortSignal.timeout(TIMEOUT_SHEETS_MS),
       body: JSON.stringify({
         values: [
           [

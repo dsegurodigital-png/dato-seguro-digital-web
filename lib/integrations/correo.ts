@@ -1,5 +1,7 @@
 import nodemailer from "nodemailer";
 
+const TIMEOUT_CORREO_MS = 8000;
+
 interface DatosNotificacion {
   id: string;
   nombre: string;
@@ -31,6 +33,9 @@ export async function notificarNuevaSolicitud(datos: DatosNotificacion): Promise
   try {
     const transporte = nodemailer.createTransport({
       service: "gmail",
+      connectionTimeout: TIMEOUT_CORREO_MS,
+      greetingTimeout: TIMEOUT_CORREO_MS,
+      socketTimeout: TIMEOUT_CORREO_MS,
       auth: {
         user: process.env.GMAIL_USER,
         pass: process.env.GMAIL_APP_PASSWORD,
