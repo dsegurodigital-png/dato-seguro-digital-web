@@ -18,13 +18,12 @@ function clienteConfigurado(): boolean {
 
 /**
  * Envía un correo de notificación al admin cuando llega una solicitud nueva.
- * Best-effort: si falla (credenciales mal puestas, Gmail caído, etc.) solo
- * se registra el error — la solicitud ya quedó guardada en Supabase antes de
- * llamar esto, así que una falla aquí nunca le impide al usuario enviar su
- * solicitud.
+ * Devuelve `true` solo si Gmail aceptó el mensaje, y `false` si no (correo sin
+ * configurar o error); nunca lanza. Si Supabase está caído, quien la llama usa
+ * este resultado para decidir si la solicitud quedó respaldada.
  */
-export async function notificarNuevaSolicitud(datos: DatosNotificacion): Promise<void> {
-  if (!clienteConfigurado()) return;
+export async function notificarNuevaSolicitud(datos: DatosNotificacion): Promise<boolean> {
+  if (!clienteConfigurado()) return false;
 
   try {
     const transporte = nodemailer.createTransport({
@@ -51,7 +50,10 @@ export async function notificarNuevaSolicitud(datos: DatosNotificacion): Promise
         "Ingresa al panel administrativo para gestionarla: https://datosegurodigital.com/admin",
       ].join("\n"),
     });
+
+    return true;
   } catch (error) {
     console.error("No se pudo enviar la notificación por correo:", error);
+    return false;
   }
 }

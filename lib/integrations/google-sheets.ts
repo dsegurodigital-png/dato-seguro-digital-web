@@ -6,6 +6,9 @@ export interface FilaSolicitud {
   contacto: string;
   descripcion: string | null;
   fecha: string;
+  version_autorizacion?: string;
+  consentimiento?: boolean;
+  consentimiento_registrado_en?: string;
 }
 
 function clienteConfigurado(): boolean {
@@ -82,7 +85,7 @@ export async function registrarEnGoogleSheets(
     const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID as string;
     const nombreHoja = await obtenerNombreHoja(spreadsheetId, token);
 
-    const rango = encodeURIComponent(`'${nombreHoja}'!A:E`);
+    const rango = encodeURIComponent(`'${nombreHoja}'!A:H`);
     const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${rango}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
 
     const respuesta = await fetch(url, {
@@ -93,7 +96,16 @@ export async function registrarEnGoogleSheets(
       },
       body: JSON.stringify({
         values: [
-          [fila.fecha, fila.nombre, fila.contacto, fila.descripcion ?? "", fila.id],
+          [
+            fila.fecha,
+            fila.nombre,
+            fila.contacto,
+            fila.descripcion ?? "",
+            fila.id,
+            fila.version_autorizacion ?? "",
+            fila.consentimiento ?? "",
+            fila.consentimiento_registrado_en ?? "",
+          ],
         ],
       }),
     });

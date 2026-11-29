@@ -46,13 +46,17 @@ interface DatosSolicitud {
   nombre: string;
   contacto: string;
   descripcion: string | null;
+  version_autorizacion: string;
+  consentimiento: true;
+  consentimiento_registrado_en: string;
 }
 
 /**
  * Plan B cuando Supabase no responde: guarda la solicitud en el Google Sheets
- * de Dato Seguro y avisa por correo. Devuelve true solo si la fila quedó en
- * Sheets. El id lleva el prefijo "respaldo-" para poder identificar después
- * qué solicitudes no pasaron por Supabase y cargarlas cuando se recupere.
+ * de Dato Seguro y avisa por correo. Devuelve true si funcionó al menos uno de
+ * los dos (fila en Sheets o correo enviado). El id lleva el prefijo "respaldo-"
+ * para poder identificar después qué solicitudes no pasaron por Supabase y
+ * cargarlas cuando se recupere.
  */
 async function guardarEnRespaldo(datos: DatosSolicitud): Promise<boolean> {
   const registro = {
@@ -61,14 +65,20 @@ async function guardarEnRespaldo(datos: DatosSolicitud): Promise<boolean> {
     contacto: datos.contacto,
     descripcion: datos.descripcion,
     fecha: new Date().toISOString(),
+    version_autorizacion: datos.version_autorizacion,
+    consentimiento: datos.consentimiento,
+    consentimiento_registrado_en: datos.consentimiento_registrado_en,
   };
 
-  const [sheets] = await Promise.allSettled([
+  const [sheets, correo] = await Promise.allSettled([
     registrarEnGoogleSheets(registro),
     notificarNuevaSolicitud(registro),
   ]);
 
-  return sheets.status === "fulfilled" && sheets.value === true;
+  return (
+    (sheets.status === "fulfilled" && sheets.value) ||
+    (correo.status === "fulfilled" && correo.value)
+  );
 }
 
 function respuestaExito() {
@@ -181,9 +191,12 @@ export async function POST(request: Request) {
       typeof data.descripcion === "string" && data.descripcion.trim()
         ? data.descripcion.trim()
         : null,
+    version_autorizacion: VERSION_AUTORIZACION,
+    consentimiento: true,
+    consentimiento_registrado_en: new Date().toISOString(),
   };
 
-  // Error genérico: solo se muestra si fallan Supabase Y el respaldo.
+  // Error genérico: solo se muestra si fallan Supabase, Sheets Y el correo.
   const errorServicio = () =>
     NextResponse.json(
       {
@@ -208,10 +221,10 @@ export async function POST(request: Request) {
         nombre: datos.nombre,
         contacto: datos.contacto,
         descripcion: datos.descripcion,
-        version_autorizacion: VERSION_AUTORIZACION,
-        consentimiento: true,
+        version_autorizacion: datos.version_autorizacion,
+        consentimiento: datos.consentimiento,
         texto_autorizacion: TEXTO_AUTORIZACION,
-        consentimiento_registrado_en: new Date().toISOString(),
+        consentimiento_registrado_en: datos.consentimiento_registrado_en,
       })
       .select("id, fecha_registro")
       .single();
@@ -226,8 +239,8 @@ export async function POST(request: Request) {
     console.error("Supabase no respondió; usando respaldo.");
   }
 
-  // Supabase falló: Sheets + correo son el plan B. El usuario ve éxito si la
-  // solicitud quedó guardada en Sheets; error solo si fallaron ambos.
+  // Supabase falló: Sheets + correo son el plan B. El usuario ve éxito si
+  // funcionó al menos uno de los dos; error solo si fallaron ambos.
   if (!solicitudGuardada) {
     return (await guardarEnRespaldo(datos)) ? respuestaExito() : errorServicio();
   }
