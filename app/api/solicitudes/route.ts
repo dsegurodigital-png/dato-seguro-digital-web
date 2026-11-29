@@ -16,6 +16,9 @@ const MAX_BODY_BYTES = 10_000;
 const LIMITE_SOLICITUDES = 5;
 const VENTANA_LIMITE_MS = 60 * 60 * 1000;
 
+// Si Supabase no responde en este tiempo, se aborta y se usa el respaldo.
+const TIMEOUT_SUPABASE_MS = 6000;
+
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SECRET_KEY;
 
@@ -26,6 +29,13 @@ const supabase =
           persistSession: false,
           autoRefreshToken: false,
           detectSessionInUrl: false,
+        },
+        global: {
+          fetch: (input, init) =>
+            fetch(input, {
+              ...init,
+              signal: AbortSignal.timeout(TIMEOUT_SUPABASE_MS),
+            }),
         },
       })
     : null;
